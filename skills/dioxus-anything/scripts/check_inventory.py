@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Check structural coverage in a source-first analysis ledger.
+"""Check ledger structure and reconcile an independently gathered discovery list.
 
-Passing this check confirms structural consistency only; it cannot prove that
-the inventory contains every feature that exists in the product.
+The inputs still need review for exhaustive discovery and evidence quality.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from typing import Any
 
 COLLECTIONS = ("surfaces", "features", "journeys", "slices", "unknowns")
 ENTITY_COLLECTIONS = ("surfaces", "features", "journeys", "slices")
+DISCOVERY_PASSES = ("source", "runtime", "supporting")
 KIND_NAMES = {
     "surfaces": "surface",
     "features": "feature",
@@ -174,7 +174,11 @@ def _read_entities(
 
 
 def validate(
-    document: Any, ref_root: Path, evidence_root: Path
+    document: Any,
+    ref_root: Path,
+    evidence_root: Path,
+    *,
+    discovery: dict[str, Any] | None = None,
 ) -> tuple[list[str], dict[str, int]]:
     errors: list[str] = []
     if not isinstance(document, dict):
@@ -338,7 +342,104 @@ def validate(
                 f"slice id={_quoted(identifier)}: not referenced by a journey"
             )
 
+    if discovery is not None:
+        _check_discovery(discovery, document, indexes, evidence_root, errors)
+
     return errors, counts
+
+
+def _journeys_for_surface(
+    surface: dict[str, Any], features: dict[str, dict[str, Any]]
+) -> set[str]:
+    journeys: set[str] = set()
+    feature_ids = surface.get("features")
+    if isinstance(feature_ids, list):
+        for feature_id in feature_ids:
+            if isinstance(feature_id, str) and feature_id in features:
+                values = features[feature_id].get("journeys")
+                if isinstance(values, list):
+                    journeys.update(value for value in values if isinstance(value, str))
+    return journeys
+
+
+def _check_discovery(
+    discovery: dict[str, Any],
+    ledger: dict[str, Any],
+    indexes: dict[str, dict[str, dict[str, Any]]],
+    evidence_root: Path,
+    errors: list[str],
+) -> None:
+    revision = _require_text(discovery, "source_revision", "discovery", errors)
+    ledger_revision = _require_text(ledger, "source_revision", "ledger", errors)
+    if revision and ledger_revision and revision != ledger_revision:
+        errors.append("discovery: 'source_revision' does not match the ledger")
+
+    passes = discovery.get("passes")
+    if not isinstance(passes, dict):
+        errors.append("discovery: 'passes' must be an object")
+        return
+    for name in sorted(passes.keys() - set(DISCOVERY_PASSES)):
+        errors.append(f"discovery: unknown pass {_quoted(name)}")
+
+    surface_journeys = {
+        identifier: _journeys_for_surface(surface, indexes["features"])
+        for identifier, surface in indexes["surfaces"].items()
+    }
+    for name in DISCOVERY_PASSES:
+        label = f"discovery.{name}"
+        review = passes.get(name)
+        if not isinstance(review, dict):
+            errors.append(f"{label}: required pass must be an object")
+            continue
+        _check_file(
+            review.get("evidence"), evidence_root, label, "evidence", errors, nonempty=True
+        )
+        candidates = _require_list(
+            review, "candidates", label, errors, nonempty=name == "runtime"
+        )
+        if candidates == [] and name != "runtime":
+            _require_text(review, "empty_reason", label, errors)
+        seen: set[tuple[str, str | None]] = set()
+        has_linked_journey = False
+        for index, candidate in enumerate(candidates or []):
+            record = f"{label}.candidates[{index}]"
+            if not isinstance(candidate, dict):
+                errors.append(f"{record}: entry must be an object")
+                continue
+            surface = _require_text(candidate, "surface", record, errors)
+            journey = None
+            if "journey" in candidate:
+                journey = _require_text(candidate, "journey", record, errors)
+            if surface is None:
+                continue
+            key = (surface, journey)
+            if key in seen:
+                errors.append(
+                    f"{record}: duplicate candidate for surface {_quoted(surface)}"
+                )
+                continue
+            seen.add(key)
+            if surface not in surface_journeys:
+                errors.append(
+                    f"{record}: discovered surface {_quoted(surface)} is missing from the ledger"
+                )
+            elif journey is not None:
+                if journey not in indexes["journeys"]:
+                    errors.append(
+                        f"{record}: discovered journey {_quoted(journey)} is missing from the ledger"
+                    )
+                elif journey not in surface_journeys[surface]:
+                    errors.append(
+                        f"{record}: discovered journey {_quoted(journey)} is not linked "
+                        f"to surface {_quoted(surface)}"
+                    )
+                else:
+                    has_linked_journey = True
+            elif name == "runtime" and "exclusion" not in indexes["surfaces"][surface]:
+                errors.append(f"{record}: runtime candidate requires a journey")
+        if name == "runtime" and candidates and not has_linked_journey:
+            errors.append(f"{label}: must include a candidate with a linked journey")
+
 
 
 def _directory(path: Path, option: str) -> Path:
@@ -357,6 +458,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--ref", required=True, type=Path)
     parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument(
+        "--discovery", type=Path, help="independent discovery manifest for full-app coverage"
+    )
     parser.add_argument("ledger", type=Path)
     args = parser.parse_args(argv)
 
@@ -384,7 +488,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    errors, counts = validate(document, ref_root, evidence_root)
+    discovery = None
+    if args.discovery is not None:
+        try:
+            with args.discovery.open("r", encoding="utf-8") as discovery_file:
+                discovery = json.load(discovery_file)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            print("INVALID: discovery file could not be read as UTF-8 JSON", file=sys.stderr)
+            return 2
+        if not isinstance(discovery, dict):
+            print("INVALID: discovery top level must be an object", file=sys.stderr)
+            return 2
+
+    errors, counts = validate(document, ref_root, evidence_root, discovery=discovery)
     count_summary = ", ".join(
         f"{name}={counts[name]}" for name in COLLECTIONS
     )
@@ -397,6 +513,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"- {error}")
         return 1
 
+    if discovery is not None:
+        print("All candidates in the supplied discovery passes are reconciled.")
     print(
         "VALID: structural coverage is consistent "
         f"({count_summary}); exhaustive discovery is not proven."

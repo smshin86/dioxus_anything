@@ -17,6 +17,7 @@ CHECKER = ROOT / "skills" / "dioxus-anything" / "scripts" / "check_inventory.py"
 
 def valid_ledger() -> dict[str, object]:
     return {
+        "source_revision": "source-pin",
         "surfaces": [
             {
                 "id": "surface-main",
@@ -70,14 +71,25 @@ class InventoryCheckerTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.ledger_path = self.root / "ledger.json"
+        self.discovery_path = self.root / "discovery.json"
+        for name in ("source", "runtime", "supporting"):
+            (self.evidence / "proofs" / f"{name}.txt").write_text(
+                f"{name} observations", encoding="utf-8"
+            )
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
-    def run_checker(self, ledger: dict[str, object]) -> subprocess.CompletedProcess[str]:
+    def run_checker(
+        self, ledger: dict[str, object], discovery: dict | None = None
+    ) -> subprocess.CompletedProcess[str]:
         self.ledger_path.write_text(
             json.dumps(ledger, ensure_ascii=False), encoding="utf-8"
         )
+        extras = []
+        if discovery is not None:
+            self.discovery_path.write_text(json.dumps(discovery), encoding="utf-8")
+            extras = ["--discovery", str(self.discovery_path)]
         return subprocess.run(
             [
                 sys.executable,
@@ -86,12 +98,84 @@ class InventoryCheckerTests(unittest.TestCase):
                 str(self.ref),
                 "--evidence-dir",
                 str(self.evidence),
+                *extras,
                 str(self.ledger_path),
             ],
             text=True,
             capture_output=True,
             check=False,
         )
+
+    def discovery(self) -> dict:
+        return {
+            "source_revision": "source-pin",
+            "passes": {
+                name: {
+                    "evidence": f"proofs/{name}.txt",
+                    "candidates": (
+                        [{"surface": "surface-main", "journey": "journey-main"}]
+                        if name == "runtime"
+                        else [{"surface": "surface-main"}]
+                    ),
+                }
+                for name in ("source", "runtime", "supporting")
+            },
+        }
+
+    def test_discovery_reconciles_the_three_passes(self) -> None:
+        result = self.run_checker(valid_ledger(), self.discovery())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("supplied discovery passes are reconciled", result.stdout)
+
+    def test_discovery_finds_missing_entry_and_missing_state_variant(self) -> None:
+        ledger = valid_ledger()
+        self.assertEqual(self.run_checker(ledger).returncode, 0)
+        discovery = self.discovery()
+        discovery["passes"]["source"]["candidates"].append({"surface": "mobile-file-upload"})
+        discovery["passes"]["supporting"]["candidates"].append(
+            {"surface": "surface-main", "journey": "restore-after-dead-session"}
+        )
+        result = self.run_checker(ledger, discovery)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('discovered surface "mobile-file-upload" is missing', result.stdout)
+        self.assertIn('discovered journey "restore-after-dead-session" is missing', result.stdout)
+
+    def test_existing_journey_must_be_linked_to_the_discovered_surface(self) -> None:
+        ledger = valid_ledger()
+        ledger["surfaces"].append(
+            {
+                "id": "surface-excluded",
+                "entry": "Other entry",
+                "source": "src/main.py",
+                "exclusion": {"reason": "Out of scope", "evidence": "proofs/source.txt"},
+            }
+        )
+        discovery = self.discovery()
+        discovery["passes"]["runtime"]["candidates"].append(
+            {"surface": "surface-excluded", "journey": "journey-main"}
+        )
+        result = self.run_checker(ledger, discovery)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('journey "journey-main" is not linked to surface "surface-excluded"', result.stdout)
+
+    def test_discovery_requires_matching_revision_passes_and_evidence(self) -> None:
+        discovery = self.discovery()
+        discovery["source_revision"] = "older-pin"
+        del discovery["passes"]["supporting"]
+        discovery["passes"]["runtime"]["evidence"] = "proofs/missing-runtime.txt"
+        result = self.run_checker(valid_ledger(), discovery)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("'source_revision' does not match", result.stdout)
+        self.assertIn("discovery.supporting: required pass", result.stdout)
+        self.assertIn("proofs/missing-runtime.txt", result.stdout)
+
+    def test_runtime_candidates_must_include_a_linked_journey(self) -> None:
+        discovery = self.discovery()
+        discovery["passes"]["runtime"]["candidates"] = [{"surface": "surface-main"}]
+        result = self.run_checker(valid_ledger(), discovery)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("runtime candidate requires a journey", result.stdout)
+        self.assertIn("must include a candidate with a linked journey", result.stdout)
 
     def test_intact_ledger_accepts_spaces_and_unicode_paths(self) -> None:
         result = self.run_checker(valid_ledger())

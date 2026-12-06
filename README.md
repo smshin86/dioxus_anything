@@ -7,7 +7,7 @@
 - **HTTP JSON**은 읽기 전용 GET 엔드포인트에 쿼리 문자열로 입력을 전달합니다. 성공과 오류 모두 JSON을 반환해야 하며, 비교할 때 HTTP 상태 코드도 확인합니다.
 - **명령 JSON**은 원본 프로젝트 폴더에서 지정한 실행 파일과 고정 인수를 실행합니다. 입력은 UTF-8 stdin으로 그대로 전달되고, stdout은 JSON 값 하나를 반환해야 합니다. 비교할 때 프로세스 종료 코드도 확인합니다. Java·PHP·Go·Rust를 포함해 실행 가능한 명령을 제공하는 언어에 같은 방식을 적용할 수 있습니다.
 
-전체 앱 전환은 먼저 대상 저장소의 `ref/<source-name>`에 원본을 고정하고 서비스 분석과 전환 계획을 세운 뒤 구현합니다. [Dioxus Anything 스킬](skills/dioxus-anything/SKILL.md)의 [원본 준비·분석 절차](skills/dioxus-anything/references/source-analysis.md)를 따릅니다. 메인 에이전트는 [전체 기능 분석과 전환 준비](skills/dioxus-anything/references/coverage-review.md)에 따라 소스와 실제 사용 경로를 대조하고, 기능마다 원본 여정과 전환 작업을 확인합니다.
+전체 앱 전환은 먼저 대상 저장소의 `ref/<source-name>`에 원본을 고정하고 서비스 분석과 전환 계획을 세운 뒤 구현합니다. [Dioxus Anything 스킬](skills/dioxus-anything/SKILL.md)의 [원본 준비·분석 절차](skills/dioxus-anything/references/source-analysis.md)를 따릅니다. 메인 에이전트는 [심층 분석과 전환 준비](skills/dioxus-anything/references/coverage-review.md)에 따라 소스·원본 실행·지원 자료를 독립적으로 조사합니다. 발견한 진입점과 상태별 사용자 여정을 전환 작업에 연결하고, 발견 목록을 조사표와 대조한 뒤 전체 구현 준비를 판정합니다.
 
 ## Codex 실행 전 훅
 
